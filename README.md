@@ -9,17 +9,6 @@ project only gets the factory's git branches and merge commits.
 
 ## Where things live
 
-```
-%LOCALAPPDATA%\dev.factorydesk.app\projects\<name>-<hash>\   one folder per project
-  factory\          board.json, backlog.md, project.md, jobs\<job-id>\*.md
-  worktrees\        the builder's git worktrees (branch factory/<job-id>)
-  agents.json       the 7 agents, passed with --agents
-  orchestrator.md   the orchestrator instructions, passed with --append-system-prompt-file
-  allow-rules.json  your "Always allow" rules for this project
-  settings.json     generated from those rules plus the context-folder rules, passed with --settings
-%APPDATA%\dev.factorydesk.app\settings.json   the project list and app-wide settings (claude.exe, permissions, model)
-```
-
 If a project already has a `factory/` board from terminal use, it is imported once,
 and the project's copy is left as it was.
 
