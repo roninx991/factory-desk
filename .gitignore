@@ -1,0 +1,7 @@
+# factory runtime state
+.worktrees/
+factory/board.json
+
+# python
+__pycache__/
+*.pyc
