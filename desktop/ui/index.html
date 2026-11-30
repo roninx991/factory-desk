@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Factory Desk</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top">
+  <h1>Factory Desk</h1>
+  <span class="projtitle" id="projTitle"></span>
+  <span class="live" id="live"><span class="dot"></span><span id="liveText"></span></span>
+  <div class="legend">
+    <span><i class="sw pass"></i>PASS</span>
+    <span><i class="sw chg"></i>CHANGES</span>
+    <span><i class="sw pend"></i>pending</span>
+    <span class="muted">sec · ux · ui · code</span>
+  </div>
+  <button class="btn primary" id="nextBtn" title="Send /factory next">▶ Next from backlog</button>
+  <button class="btn icon" id="settingsBtn" title="Settings" aria-label="Settings">⚙</button>
+</header>
+
+<div class="layout">
+  <nav class="projects" aria-label="Projects">
+    <div class="phead">
+      <h2>Projects</h2>
+      <button class="btn small" id="newProjectBtn" title="Create a project">+ New</button>
+    </div>
+    <div class="plist" id="plist"></div>
+  </nav>
+
+  <section class="boardwrap" id="boardwrap">
+    <main id="board" class="boardpane"></main>
+
+    <div class="scrim" id="scrim" hidden></div>
+    <aside class="drawer" id="drawer" hidden aria-label="Job files">
+      <div class="dh">
+        <div><div class="mono muted" id="dId"></div><h3 id="dTitle"></h3></div>
+        <button class="close" id="dClose" aria-label="Close">×</button>
+      </div>
+      <div class="files" id="dFiles"></div>
+      <article class="md" id="dBody"></article>
+    </aside>
+  </section>
+
+  <section class="chat" aria-label="Chat">
+    <div class="chathead">
+      <h2>Chat</h2>
+      <span class="cstatus" id="cStatus">not connected</span>
+      <button class="btn small" id="stopBtn" hidden title="Interrupt the current turn">■ Stop</button>
+      <button class="btn small" id="newBtn" title="End this project's Claude session and start a fresh one">New session</button>
+    </div>
+    <div class="log" id="log" aria-live="polite"></div>
+    <div class="composer">
+      <div class="quick">
+        <button class="chip-btn" data-fill="/factory next" data-send="1">/factory next</button>
+        <button class="chip-btn" data-fill="/factory ">/factory &lt;feature&gt;</button>
+        <button class="chip-btn" data-fill="/factory approve ">approve</button>
+        <button class="chip-btn" data-fill="/factory rework ">rework</button>
+      </div>
+      <div class="suggest" id="suggest" hidden></div>
+      <div class="inputrow">
+        <textarea id="input" rows="2" placeholder="Message Claude, or type / for commands. Enter to send, Shift+Enter for a new line."></textarea>
+        <button class="btn primary" id="sendBtn">Send</button>
+      </div>
+    </div>
+  </section>
+</div>
+
+<!-- project actions menu -->
+<div class="menu" id="pmenu" hidden>
+  <button id="pmRename">Edit…</button>
+  <button id="pmRemove" class="danger">Remove from list</button>
+</div>
+
+<!-- new / rename project -->
+<div class="modal" id="projModal" hidden role="dialog" aria-modal="true" aria-labelledby="pTitle">
+  <form class="sheet" id="projForm">
+    <h2 id="pTitle">New project</h2>
+    <label>Name
+      <input id="pName" maxlength="80" placeholder="e.g. Link shortener" spellcheck="false">
+    </label>
+    <label id="pFolderLabel">Folder the agents work in
+      <span class="hint">An existing codebase, or an empty folder for a new one. Factory Desk keeps this project's board and job files in its own data folder, so the agents only add git branches and merge commits here.</span>
+      <span class="row"><input id="pPath" spellcheck="false" placeholder="C:\path\to\project"><button type="button" class="btn" id="pBrowse">Browse…</button></span>
+    </label>
+    <div class="ctxbox">
+      <div class="ctxhead">Context folders <span class="ro">read-only</span></div>
+      <span class="hint">Optional. Other folders the agents may read for reference, such as shared libraries, docs or a sibling service. They can never change anything there. The agents still work only in the project folder.</span>
+      <ul class="ctxlist" id="pCtxList"></ul>
+      <span class="row"><input id="pCtx" spellcheck="false" placeholder="C:\path\to\reference"><button type="button" class="btn" id="pCtxBrowse">Browse…</button><button type="button" class="btn" id="pCtxAdd">Add</button></span>
+    </div>
+    <p class="formerr" id="pErr" hidden></p>
+    <div class="actions">
+      <button type="button" class="btn" id="pCancel">Cancel</button>
+      <button type="submit" class="btn primary" id="pSubmit">Create project</button>
+    </div>
+  </form>
+</div>
+
+<!-- app-wide settings -->
+<div class="modal" id="settings" hidden role="dialog" aria-modal="true" aria-labelledby="sTitle">
+  <form class="sheet" id="settingsForm">
+    <h2 id="sTitle">Settings</h2>
+    <label>Claude Code executable
+      <span class="hint">Leave empty to find <code>claude.exe</code> automatically.</span>
+      <span class="row"><input id="sClaude" spellcheck="false"><button type="button" class="btn" id="sDetect">Detect</button></span>
+    </label>
+    <label>Permissions
+      <span class="hint">Anything this mode doesn't allow appears in the chat as an Allow / Deny card.</span>
+      <select id="sMode">
+        <option value="manual">Ask for every action (safest)</option>
+        <option value="acceptEdits">Auto-accept file edits, ask for the rest</option>
+        <option value="auto">Auto mode: Claude's safety classifier decides, asks when unsure</option>
+      </select>
+    </label>
+    <label>Orchestrator model
+      <span class="hint">The agents keep their own models (Opus or Sonnet).</span>
+      <select id="sModel">
+        <option value="">Claude Code default</option>
+        <option value="opus">Opus</option>
+        <option value="sonnet">Sonnet</option>
+        <option value="haiku">Haiku</option>
+      </select>
+    </label>
+    <p class="hint">These apply to every project. Changing them restarts all Claude sessions.</p>
+    <div class="actions">
+      <button type="button" class="btn" id="sCancel">Cancel</button>
+      <button type="submit" class="btn primary">Save</button>
+    </div>
+  </form>
+</div>
+
+<script src="markdown.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
