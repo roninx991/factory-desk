@@ -80,6 +80,14 @@ app data. It installs WebView2 if it's missing, which is never the case on Windo
         untouched.
 
      Rule paths use Claude Code's absolute form, `//c/Users/…/**`.
+   - **Models**, in the New/Edit project dialog, sets the model for each stage:
+     orchestrator, spec writer, builder, the four reviewers and approver. Choose
+     Default, Fable, Opus, Sonnet or Haiku.
+     - "Default" keeps the agent's built-in model, or for the orchestrator, the
+       app-wide **Default orchestrator model** in Settings.
+     - Fable needs usage credits on some plans. Without them, that agent fails and
+       the chat says so.
+     - Changing models regenerates the project's agents and restarts its session.
 2. Add features with **+ Add** in the Backlog column. Then press **▶ Next from
    backlog**, or type `/factory <feature>` in the chat.
 3. Approve or deny the actions Claude asks to run. Cards that need a human have

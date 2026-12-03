@@ -160,8 +160,10 @@ impl Claude {
         cmd.arg("--append-system-prompt-file").arg(&project.prompt_file);
         cmd.arg("--settings").arg(&project.settings_file);
         cmd.arg("--add-dir").arg(&project.root);
-        if !s.model.is_empty() {
-            cmd.args(["--model", &s.model]);
+        // The project's orchestrator model wins over the app-wide default.
+        let model = entry.models.get("orchestrator").cloned().unwrap_or_else(|| s.model.clone());
+        if !model.is_empty() {
+            cmd.args(["--model", &model]);
         }
         let resumed = !entry.last_session.is_empty();
         if resumed {

@@ -51,6 +51,7 @@ fn project_info(state: &AppState, p: &settings::ProjectEntry) -> Value {
         "name": p.name,
         "path": p.path,
         "context": p.context,
+        "models": p.models,
         "missing": !state.projects.lock().unwrap().contains_key(&p.id),
     })
 }
@@ -67,7 +68,7 @@ fn list_projects(state: State<AppState>) -> Value {
 }
 
 #[tauri::command]
-fn add_project(app: AppHandle, state: State<AppState>, name: String, path: String, context: Vec<String>) -> Result<Value, String> {
+fn add_project(app: AppHandle, state: State<AppState>, name: String, path: String, context: Vec<String>, models: kit::Models) -> Result<Value, String> {
     let path = path.trim().trim_end_matches(['\\', '/']).to_string();
     if path.is_empty() || !Path::new(&path).is_dir() {
         return Err("Choose an existing folder for the agents to work in.".into());
@@ -77,12 +78,13 @@ fn add_project(app: AppHandle, state: State<AppState>, name: String, path: Strin
         return Err(format!("That folder is already the project “{}”.", existing.name));
     }
     let context = kit::validate_context(&path, &context)?;
-    let (project, report) = kit::ensure(&app, &path, &context)?;
+    let models = kit::validate_models(&models)?;
+    let (project, report) = kit::ensure(&app, &path, &context, &models)?;
     let name = match name.trim() {
         "" => settings::folder_name(&path),
         n => n.chars().take(80).collect(),
     };
-    let entry = settings::ProjectEntry { id: id.clone(), name, path, context, last_session: String::new() };
+    let entry = settings::ProjectEntry { id: id.clone(), name, path, context, models, last_session: String::new() };
     {
         let mut s = state.settings.lock().unwrap();
         s.projects.push(entry.clone());
@@ -94,20 +96,21 @@ fn add_project(app: AppHandle, state: State<AppState>, name: String, path: Strin
     Ok(json!({ "project": project_info(&state, &entry), "report": report }))
 }
 
-/// Renames a project and/or changes its read-only context folders. Changing the
-/// context regenerates the agents and rules and restarts that project's session.
-/// Returns whether the session was restarted.
+/// Renames a project and/or changes its read-only context folders or models. Changing
+/// context or models regenerates the agents and rules and restarts that project's
+/// session. Returns whether a running session was restarted.
 #[tauri::command]
-fn update_project(app: AppHandle, state: State<AppState>, id: String, name: String, context: Vec<String>) -> Result<bool, String> {
+fn update_project(app: AppHandle, state: State<AppState>, id: String, name: String, context: Vec<String>, models: kit::Models) -> Result<bool, String> {
     let name: String = name.trim().chars().take(80).collect();
     if name.is_empty() {
         return Err("A project needs a name.".into());
     }
     let entry = state.settings.lock().unwrap().project(&id).cloned().ok_or("Unknown project.")?;
     let context = kit::validate_context(&entry.path, &context)?;
-    let context_changed = context != entry.context;
+    let models = kit::validate_models(&models)?;
+    let context_changed = context != entry.context || models != entry.models;
     if context_changed {
-        let (project, _) = kit::ensure(&app, &entry.path, &context)?;
+        let (project, _) = kit::ensure(&app, &entry.path, &context, &models)?;
         state.projects.lock().unwrap().insert(id.clone(), project);
     }
     {
@@ -115,6 +118,7 @@ fn update_project(app: AppHandle, state: State<AppState>, id: String, name: Stri
         let p = s.project_mut(&id).ok_or("Unknown project.")?;
         p.name = name;
         p.context = context;
+        p.models = models;
         settings::save(&app, &s)?;
     }
     let restarted = context_changed && state.sessions.lock().unwrap().get(&id).is_some_and(|s| s.running());
@@ -212,6 +216,12 @@ fn save_settings(app: AppHandle, state: State<AppState>, claude_path: String, pe
     Ok(changed)
 }
 
+/// The agents whose models a project can change, with their built-in models.
+#[tauri::command]
+fn agent_catalog() -> Value {
+    kit::agent_catalog()
+}
+
 #[tauri::command]
 fn detect_claude() -> String {
     settings::detect_claude()
@@ -276,7 +286,7 @@ fn main() {
             let s = settings::load(&handle);
             // Prepare every project's app-data folder; a missing folder just stays unprepared.
             for p in &s.projects {
-                if let Ok((project, _)) = kit::ensure(&handle, &p.path, &p.context) {
+                if let Ok((project, _)) = kit::ensure(&handle, &p.path, &p.context, &p.models) {
                     state.projects.lock().unwrap().insert(p.id.clone(), project);
                 }
             }
@@ -296,6 +306,7 @@ fn main() {
             read_job_file,
             get_settings,
             save_settings,
+            agent_catalog,
             detect_claude,
             pick_folder,
             chat_send,

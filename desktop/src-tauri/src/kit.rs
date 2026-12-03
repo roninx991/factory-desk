@@ -26,6 +26,7 @@
 
 use serde_json::{json, Map, Value};
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
@@ -42,6 +43,24 @@ const AGENTS: &[&str] = &[
     include_str!("../../kit/factory/agents/code-reviewer.md"),
     include_str!("../../kit/factory/agents/approver.md"),
 ];
+/// Model aliases a project may pick for the orchestrator or an agent.
+/// (Fable needs usage credits on some plans; Claude Code reports that per agent.)
+pub const MODEL_CHOICES: &[&str] = &["fable", "opus", "sonnet", "haiku"];
+
+/// Per-project model overrides: agent name (or "orchestrator") → alias.
+pub type Models = BTreeMap<String, String>;
+
+/// Display order and labels for the model settings, grouped by stage.
+const AGENT_LABELS: &[(&str, &str, &str)] = &[
+    ("spec-writer", "Spec writer", "Spec"),
+    ("builder", "Builder", "Build"),
+    ("security-reviewer", "Security review", "Review"),
+    ("ux-reviewer", "UX review", "Review"),
+    ("ui-reviewer", "UI design review", "Review"),
+    ("code-reviewer", "Code review", "Review"),
+    ("approver", "Approver", "Approve"),
+];
+
 const PROJECT_TEMPLATE: &str = include_str!("../../kit/project.md");
 const BACKLOG_TEMPLATE: &str = include_str!("../../kit/backlog.md");
 
@@ -50,6 +69,8 @@ pub struct Project {
     pub repo: String,
     /// Read-only folders the agents may consult.
     pub context: Vec<String>,
+    /// Model overrides for this project.
+    pub models: Models,
     pub root: PathBuf,
     pub factory: PathBuf,
     pub worktrees: PathBuf,
@@ -102,6 +123,7 @@ fn project_for(base: &Path, repo: &str, context: &[String]) -> Project {
     Project {
         repo: repo.to_string(),
         context: context.to_vec(),
+        models: Models::new(),
         factory: root.join("factory"),
         worktrees: root.join("worktrees"),
         agents_file: root.join("agents.json"),
@@ -188,7 +210,7 @@ fn context_section(context: &[String]) -> String {
 }
 
 /// The seven agents in Claude Code's `--agents` JSON format, each told about the context folders.
-pub fn agents_json(context: &[String]) -> Value {
+pub fn agents_json(context: &[String], models: &Models) -> Value {
     let extra = context_section(context);
     let mut map = Map::new();
     for md in AGENTS {
@@ -199,13 +221,50 @@ pub fn agents_json(context: &[String]) -> Value {
         if !tools.is_empty() {
             agent["tools"] = json!(tools);
         }
-        let model = get("model");
+        let model = models.get(&get("name")).cloned().unwrap_or_else(|| get("model"));
         if !model.is_empty() {
             agent["model"] = json!(model);
         }
         map.insert(get("name"), agent);
     }
     Value::Object(map)
+}
+
+/// The agents a project can set models for, in stage order, with their built-in models.
+pub fn agent_catalog() -> Value {
+    let defaults: BTreeMap<String, String> = AGENTS
+        .iter()
+        .map(|md| {
+            let (fm, _) = split_frontmatter(md);
+            let get = |k: &str| fm.iter().find(|(a, _)| a == k).map(|(_, v)| v.clone()).unwrap_or_default();
+            (get("name"), get("model"))
+        })
+        .collect();
+    json!({
+        "choices": MODEL_CHOICES,
+        "agents": AGENT_LABELS.iter().map(|(name, label, stage)| json!({
+            "name": name, "label": label, "stage": stage, "default": defaults.get(*name).cloned().unwrap_or_default(),
+        })).collect::<Vec<_>>(),
+    })
+}
+
+/// Keeps only known agents (plus "orchestrator") with a known alias; empty means "default".
+pub fn validate_models(models: &Models) -> Result<Models, String> {
+    let mut out = Models::new();
+    for (k, v) in models {
+        let v = v.trim().to_lowercase();
+        if v.is_empty() {
+            continue;
+        }
+        if k != "orchestrator" && !AGENT_LABELS.iter().any(|(n, _, _)| n == k) {
+            return Err(format!("Unknown agent: {k}"));
+        }
+        if !MODEL_CHOICES.contains(&v.as_str()) {
+            return Err(format!("Unknown model for {k}: {v}"));
+        }
+        out.insert(k.clone(), v);
+    }
+    Ok(out)
 }
 
 /// The orchestrator's instructions with this project's absolute paths filled in.
@@ -302,22 +361,23 @@ fn write_settings(p: &Project) -> Result<(), String> {
 }
 
 /// Prepares the app-data folders for `repo` and (re)generates the kit files.
-pub fn ensure(app: &AppHandle, repo: &str, context: &[String]) -> Result<(Project, Value), String> {
+pub fn ensure(app: &AppHandle, repo: &str, context: &[String], models: &Models) -> Result<(Project, Value), String> {
     let base = app
         .path()
         .app_local_data_dir()
         .map_err(|e| format!("No local data folder: {e}"))?
         .join("projects");
-    ensure_in(&base, repo, context)
+    ensure_in(&base, repo, context, models)
 }
 
-pub fn ensure_in(base: &Path, repo: &str, context: &[String]) -> Result<(Project, Value), String> {
+pub fn ensure_in(base: &Path, repo: &str, context: &[String], models: &Models) -> Result<(Project, Value), String> {
     if repo.is_empty() || !Path::new(repo).is_dir() {
         return Err(format!("{repo} is not a folder."));
     }
     // Context folders that vanished are dropped silently; the user can add them again.
     let context: Vec<String> = context.iter().filter(|c| Path::new(c).is_dir()).cloned().collect();
-    let p = project_for(base, repo, &context);
+    let mut p = project_for(base, repo, &context);
+    p.models = models.clone();
     let fresh = !p.factory.join("board.json").exists();
     let mut imported = 0;
     if fresh {
@@ -339,7 +399,7 @@ pub fn ensure_in(base: &Path, repo: &str, context: &[String]) -> Result<(Project
     fs::create_dir_all(&p.worktrees).map_err(|e| e.to_string())?;
     write(&p.root.join("project.json"), &json!({ "path": repo, "context": context }).to_string())?;
     // App-owned files: regenerated on every start so they always match this app version.
-    write(&p.agents_file, &serde_json::to_string_pretty(&agents_json(&context)).map_err(|e| e.to_string())?)?;
+    write(&p.agents_file, &serde_json::to_string_pretty(&agents_json(&context, &p.models)).map_err(|e| e.to_string())?)?;
     write(&p.prompt_file, &orchestrator_prompt(&p))?;
     write_settings(&p)?;
     let report = json!({
@@ -406,7 +466,7 @@ mod tests {
     #[test]
     fn leaves_the_project_untouched_and_sets_up_app_data() {
         let (proj, data) = (temp("proj"), temp("data"));
-        let (p, report) = ensure_in(&data, &s(&proj), &[]).unwrap();
+        let (p, report) = ensure_in(&data, &s(&proj), &[], &Models::new()).unwrap();
         assert_eq!(fs::read_dir(&proj).unwrap().count(), 0, "nothing may be written into the project");
         assert_eq!(report["created"], true);
         for f in ["board.json", "backlog.md", "project.md"] {
@@ -416,7 +476,7 @@ mod tests {
         let prompt = fs::read_to_string(&p.prompt_file).unwrap();
         assert!(prompt.contains(&fwd(&p.factory)) && prompt.contains("## The loop"));
         assert!(!prompt.contains("$ARGUMENTS") && !prompt.contains("Context folders"));
-        let (_, again) = ensure_in(&data, &s(&proj), &[]).unwrap();
+        let (_, again) = ensure_in(&data, &s(&proj), &[], &Models::new()).unwrap();
         assert_eq!(again["created"], false);
         fs::remove_dir_all(proj).unwrap();
         fs::remove_dir_all(data).unwrap();
@@ -424,7 +484,7 @@ mod tests {
 
     #[test]
     fn agents_json_has_all_seven_with_models_and_tools() {
-        let a = agents_json(&[]);
+        let a = agents_json(&[], &Models::new());
         assert_eq!(a.as_object().unwrap().len(), 7);
         assert_eq!(a["builder"]["model"], "opus");
         assert_eq!(a["ux-reviewer"]["model"], "sonnet");
@@ -435,9 +495,9 @@ mod tests {
     #[test]
     fn context_folders_are_read_only_everywhere() {
         let (proj, ctx, data) = (temp("cproj"), temp("cctx"), temp("cdata"));
-        let (p, _) = ensure_in(&data, &s(&proj), &[s(&ctx)]).unwrap();
+        let (p, _) = ensure_in(&data, &s(&proj), &[s(&ctx)], &Models::new()).unwrap();
         // every agent and the orchestrator are told
-        let agents = agents_json(&p.context);
+        let agents = agents_json(&p.context, &p.models);
         for (name, a) in agents.as_object().unwrap() {
             assert!(a["prompt"].as_str().unwrap().contains(&fwd(&ctx)), "{name}");
         }
@@ -452,6 +512,43 @@ mod tests {
         fs::remove_dir_all(proj).unwrap();
         fs::remove_dir_all(ctx).unwrap();
         fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn project_models_override_the_built_in_ones() {
+        let mut m = Models::new();
+        m.insert("builder".into(), "sonnet".into());
+        m.insert("ux-reviewer".into(), "haiku".into());
+        let a = agents_json(&[], &m);
+        assert_eq!(a["builder"]["model"], "sonnet");
+        assert_eq!(a["ux-reviewer"]["model"], "haiku");
+        assert_eq!(a["approver"]["model"], "opus", "untouched agents keep their default");
+        let (proj, data) = (temp("mproj"), temp("mdata"));
+        let (p, _) = ensure_in(&data, &s(&proj), &[], &m).unwrap();
+        let written: Value = serde_json::from_str(&fs::read_to_string(&p.agents_file).unwrap()).unwrap();
+        assert_eq!(written["builder"]["model"], "sonnet");
+        fs::remove_dir_all(proj).unwrap();
+        fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn model_validation_and_catalog() {
+        let mut m = Models::new();
+        m.insert("orchestrator".into(), " Opus ".into());
+        m.insert("builder".into(), "".into());
+        let ok = validate_models(&m).unwrap();
+        assert_eq!(ok.get("orchestrator").map(String::as_str), Some("opus"));
+        assert!(!ok.contains_key("builder"), "empty means default");
+        m.insert("nobody".into(), "opus".into());
+        assert!(validate_models(&m).unwrap_err().contains("Unknown agent"));
+        m.remove("nobody");
+        m.insert("builder".into(), "gpt".into());
+        assert!(validate_models(&m).unwrap_err().contains("Unknown model"));
+        let cat = agent_catalog();
+        assert_eq!(cat["agents"].as_array().unwrap().len(), 7);
+        assert_eq!(cat["agents"][1]["name"], "builder");
+        assert_eq!(cat["agents"][1]["default"], "opus");
+        assert_eq!(cat["agents"][3]["default"], "sonnet");
     }
 
     #[test]
@@ -487,7 +584,7 @@ mod tests {
         let (proj, data) = (temp("legacy"), temp("legacy-data"));
         write(&proj.join("factory/board.json"), r#"{"jobs":[{"id":"001-x"}]}"#).unwrap();
         write(&proj.join("factory/jobs/001-x/spec.md"), "# spec").unwrap();
-        let (p, report) = ensure_in(&data, &s(&proj), &[]).unwrap();
+        let (p, report) = ensure_in(&data, &s(&proj), &[], &Models::new()).unwrap();
         assert_eq!(report["imported"], 2);
         assert!(fs::read_to_string(p.factory.join("board.json")).unwrap().contains("001-x"));
         assert!(p.factory.join("jobs/001-x/spec.md").is_file());
@@ -505,12 +602,12 @@ mod tests {
     #[test]
     fn remembers_allow_rules_without_duplicates_and_keeps_them_across_regeneration() {
         let (proj, data) = (temp("rules"), temp("rules-data"));
-        let (p, _) = ensure_in(&data, &s(&proj), &[]).unwrap();
+        let (p, _) = ensure_in(&data, &s(&proj), &[], &Models::new()).unwrap();
         let sug = json!([{ "type": "addRules", "behavior": "allow", "destination": "localSettings",
                            "rules": [{ "toolName": "Bash", "ruleContent": "npm test *" }] }]);
         remember_rules(&p, &sug).unwrap();
         remember_rules(&p, &sug).unwrap();
-        ensure_in(&data, &s(&proj), &[]).unwrap(); // regenerating must keep user rules
+        ensure_in(&data, &s(&proj), &[], &Models::new()).unwrap(); // regenerating must keep user rules
         let v: Value = serde_json::from_str(&fs::read_to_string(&p.settings_file).unwrap()).unwrap();
         assert_eq!(v["permissions"]["allow"], json!(["Bash(npm test *)"]));
         fs::remove_dir_all(proj).unwrap();

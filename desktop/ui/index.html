@@ -91,6 +91,11 @@
       <ul class="ctxlist" id="pCtxList"></ul>
       <span class="row"><input id="pCtx" spellcheck="false" placeholder="C:\path\to\reference"><button type="button" class="btn" id="pCtxBrowse">Browse…</button><button type="button" class="btn" id="pCtxAdd">Add</button></span>
     </div>
+    <details class="models" id="pModels">
+      <summary>Models <span class="msum" id="pModelsSum"></span></summary>
+      <span class="hint">Choose the model for each stage of this project. "Default" keeps each agent's built-in model. Fable needs usage credits on some plans; if it isn't available, that agent fails and the chat says so.</span>
+      <div class="mgrid" id="pModelGrid"></div>
+    </details>
     <p class="formerr" id="pErr" hidden></p>
     <div class="actions">
       <button type="button" class="btn" id="pCancel">Cancel</button>
@@ -115,13 +120,14 @@
         <option value="auto">Auto mode: Claude's safety classifier decides, asks when unsure</option>
       </select>
     </label>
-    <label>Orchestrator model
-      <span class="hint">The agents keep their own models (Opus or Sonnet).</span>
+    <label>Default orchestrator model
+      <span class="hint">Used by projects that don't choose their own. Each project can set the orchestrator's model and every agent's model under ⋯ → Edit… → Models.</span>
       <select id="sModel">
         <option value="">Claude Code default</option>
         <option value="opus">Opus</option>
         <option value="sonnet">Sonnet</option>
         <option value="haiku">Haiku</option>
+        <option value="fable">Fable</option>
       </select>
     </label>
     <p class="hint">These apply to every project. Changing them restarts all Claude sessions.</p>

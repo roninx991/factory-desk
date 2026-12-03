@@ -18,6 +18,9 @@ pub struct ProjectEntry {
     pub path: String,
     /// Read-only reference folders the agents may consult.
     pub context: Vec<String>,
+    /// Model overrides for this project: agent name (or "orchestrator") → model alias.
+    /// Missing entries use the agent's built-in model (or the app-wide orchestrator model).
+    pub models: std::collections::BTreeMap<String, String>,
     /// Claude session to resume for this project; empty = fresh session.
     pub last_session: String,
 }
@@ -94,6 +97,7 @@ pub fn load(app: &AppHandle) -> Settings {
             name: folder_name(&s.repo),
             path: s.repo.clone(),
             context: vec![],
+            models: Default::default(),
             last_session: s.last_session.clone(),
         });
         s.active_project = id;

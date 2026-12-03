@@ -110,6 +110,32 @@ $("pmRemove").onclick = async () => {
 
 /* ---------- new / rename project dialog ---------- */
 let renaming = null, ctxDraft = [];
+let catalog = { choices: [], agents: [] }, appModel = "";
+const MODEL_NAMES = { fable: "Fable", opus: "Opus", sonnet: "Sonnet", haiku: "Haiku" };
+const modelName = (m) => MODEL_NAMES[m] || m;
+function renderModels(models) {
+  const rows = [{ name: "orchestrator", label: "Orchestrator", stage: "All",
+                  default: appModel ? modelName(appModel) + ", app setting" : "Claude Code default" }]
+    .concat(catalog.agents.map((a) => ({ ...a, default: modelName(a.default) })));
+  $("pModelGrid").innerHTML = rows.map((r, i) => {
+    const showStage = i === 0 || rows[i - 1].stage !== r.stage;
+    const opts = [`<option value="">Default (${esc(r.default)})</option>`]
+      .concat(catalog.choices.map((c) => `<option value="${c}" ${models[r.name] === c ? "selected" : ""}>${modelName(c)}</option>`)).join("");
+    return `<span class="mstage">${showStage ? esc(r.stage) : ""}</span><span class="mlabel">${esc(r.label)}</span>
+      <select data-agent="${esc(r.name)}" class="${models[r.name] ? "set" : ""}" aria-label="Model for ${esc(r.label)}">${opts}</select>`;
+  }).join("");
+  const sum = () => {
+    const n = [...$("pModelGrid").querySelectorAll("select")].filter((s) => s.value).length;
+    $("pModelsSum").textContent = n ? `· ${n} changed` : "· defaults";
+  };
+  $("pModelGrid").querySelectorAll("select").forEach((s) => s.addEventListener("change", () => { s.classList.toggle("set", !!s.value); sum(); }));
+  sum();
+}
+function chosenModels() {
+  const out = {};
+  $("pModelGrid").querySelectorAll("select").forEach((s) => { if (s.value) out[s.dataset.agent] = s.value; });
+  return out;
+}
 function openProjectModal(id) {
   renaming = id || null;
   const p = id && projects.find((x) => x.id === id);
@@ -121,6 +147,9 @@ function openProjectModal(id) {
   $("pCtx").value = "";
   ctxDraft = p ? [...(p.context || [])] : [];
   renderCtxList();
+  const models = (p && p.models) || {};
+  renderModels(models);
+  $("pModels").open = Object.keys(models).length > 0;
   $("pErr").hidden = true;
   $("projModal").hidden = false;
   (p ? $("pName") : $("pPath")).focus();
@@ -157,8 +186,8 @@ $("projForm").addEventListener("submit", async (e) => {
     if ($("pCtx").value.trim()) addCtx($("pCtx").value);   // typed but not added yet
     if (renaming) {
       const p = projects.find((x) => x.id === renaming);
-      const before = JSON.stringify(p.context || []);
-      const restarted = await invoke("update_project", { id: renaming, name: $("pName").value, context: ctxDraft });
+      const before = JSON.stringify(p.context || []), beforeModels = JSON.stringify(p.models || {});
+      const restarted = await invoke("update_project", { id: renaming, name: $("pName").value, context: ctxDraft, models: chosenModels() });
       const fresh = (await invoke("list_projects")).projects.find((x) => x.id === renaming);
       Object.assign(p, fresh);
       closeProjectModal(); renderProjects(); renderTop();
@@ -168,12 +197,17 @@ $("projForm").addEventListener("submit", async (e) => {
           ? `Context folders (read-only): ${p.context.join(", ")}.${restarted ? " The Claude session restarted to pick them up." : ""}`
           : `No context folders now.${restarted ? " The Claude session restarted." : ""}` });
         if (restarted) { c.connected = false; expirePending(c); setBusy(c, false); refreshStatus(); }
+      } else if (JSON.stringify(p.models || {}) !== beforeModels) {
+        const c = chatOf(p.id);
+        const list = Object.entries(p.models || {}).map(([k, v]) => `${k} → ${modelName(v)}`).join(", ");
+        push(c, { k: "sys", text: `Models: ${list || "all defaults"}.${restarted ? " The Claude session restarted to use them." : " They apply from the next message."}` });
+        if (restarted) { c.connected = false; expirePending(c); setBusy(c, false); refreshStatus(); }
       }
       return;
     }
     const path = $("pPath").value.trim();
     if (!path) return showErr("Choose the folder the agents should work in.");
-    const r = await invoke("add_project", { name: $("pName").value, path, context: ctxDraft });
+    const r = await invoke("add_project", { name: $("pName").value, path, context: ctxDraft, models: chosenModels() });
     closeProjectModal();
     projects.push(r.project);
     active = r.project.id;
@@ -733,6 +767,7 @@ $("settingsForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   try {
     const changed = await invoke("save_settings", { claudePath: $("sClaude").value, permissionMode: $("sMode").value, model: $("sModel").value });
+    appModel = $("sModel").value;
     closeSettings();
     if (changed) for (const c of chats.values()) {
       if (!c.connected && !c.busy) continue;
@@ -753,6 +788,8 @@ document.addEventListener("keydown", (e) => {
 
 /* ================= start ================= */
 (async function start() {
+  catalog = await invoke("agent_catalog");
+  appModel = (await invoke("get_settings")).model || "";
   await loadProjects();
   renderAll();
   if (!projects.length) openProjectModal();
